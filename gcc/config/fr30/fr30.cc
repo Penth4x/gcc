@@ -1188,6 +1188,39 @@ fr30_const_double_is_zero (rtx operand)
   return real_equal (CONST_DOUBLE_REAL_VALUE (operand), &dconst0);
 }
 
+/* Return true if MEM is an @(r13, rA) indexed memory reference where
+   the non-r13 register is REGNO_A.  */
+
+bool
+fr30_r13_indexed_mem_with_reg_p (rtx mem, unsigned int regno_a)
+{
+  if (!MEM_P (mem))
+    return false;
+  rtx addr = XEXP (mem, 0);
+  if (GET_CODE (addr) != PLUS)
+    return false;
+  rtx op0 = XEXP (addr, 0);
+  rtx op1 = XEXP (addr, 1);
+  if (!REG_P (op0) || !REG_P (op1))
+    return false;
+  unsigned int r0 = REGNO (op0);
+  unsigned int r1 = REGNO (op1);
+  return ((r0 == ACCUMULATOR_REGNUM && r1 == regno_a)
+	  || (r1 == ACCUMULATOR_REGNUM && r0 == regno_a));
+}
+
+/* Return a copy of MEM with its address replaced by (plus (reg:SI 13) REG_B),
+   preserving volatility, alias set, alignment, and other MEM attributes.  */
+
+rtx
+fr30_replace_r13_indexed_mem (rtx mem, rtx reg_b)
+{
+  rtx new_addr = gen_rtx_PLUS (SImode,
+			       gen_rtx_REG (SImode, ACCUMULATOR_REGNUM),
+			       reg_b);
+  return replace_equiv_address_nv (mem, new_addr);
+}
+
 /*}}}*/
 /*{{{  Instruction Output Routines  */
 
