@@ -333,15 +333,28 @@ fr30_legitimate_address_p (machine_mode mode, rtx x, bool strict,
 	  && (INTVAL (op1) & 3) == 0)
 	return true;
 
-      /* @(R14, disp10): 32-bit word loads/stores, 4-byte aligned -512..508.  */
-      if ((mode == SImode || mode == SFmode)
-	  && REG_P (op0)
+      /* @(R14, disp10/9/8): signed FP displacements scaled by mode width:
+	 SI/SF: -512..508 (4-byte aligned, disp10)
+	 HI:    -256..254 (2-byte aligned, disp9)
+	 QI:    -128..127 (byte-aligned, disp8).  */
+      if (REG_P (op0)
 	  && (REGNO (op0) == FRAME_POINTER_REGNUM
 	      || (!strict && REGNO (op0) == ARG_POINTER_REGNUM))
-	  && CONST_INT_P (op1)
-	  && IN_RANGE (INTVAL (op1), -(1 << 9), (1 << 9) - 4)
-	  && (INTVAL (op1) & 3) == 0)
-	return true;
+	  && CONST_INT_P (op1))
+	{
+	  HOST_WIDE_INT val = INTVAL (op1);
+	  if ((mode == SImode || mode == SFmode)
+	      && IN_RANGE (val, -(1 << 9), (1 << 9) - 4)
+	      && (val & 3) == 0)
+	    return true;
+	  if (mode == HImode
+	      && IN_RANGE (val, -(1 << 8), (1 << 8) - 2)
+	      && (val & 1) == 0)
+	    return true;
+	  if (mode == QImode
+	      && IN_RANGE (val, -(1 << 7), (1 << 7) - 1))
+	    return true;
+	}
 
       /* @(R13, Rj): register + register addressing for QI/HI/SI/SF.  */
       if (mode == QImode || mode == HImode || mode == SImode || mode == SFmode)
@@ -949,7 +962,22 @@ fr30_print_operand (FILE *file, rtx x, int code)
 	  else if (REGNO (XEXP (x0, 0)) == FRAME_POINTER_REGNUM)
 	    {
 	      HOST_WIDE_INT val = INTVAL (XEXP (x0, 1));
-	      if (val < -(1 << 9) || val > ((1 << 9) - 4))
+	      machine_mode mem_mode = GET_MODE (x);
+	      bool ok = false;
+
+	      if ((mem_mode == SImode || mem_mode == SFmode)
+		  && IN_RANGE (val, -(1 << 9), (1 << 9) - 4)
+		  && (val & 3) == 0)
+		ok = true;
+	      else if (mem_mode == HImode
+		       && IN_RANGE (val, -(1 << 8), (1 << 8) - 2)
+		       && (val & 1) == 0)
+		ok = true;
+	      else if (mem_mode == QImode
+		       && IN_RANGE (val, -(1 << 7), (1 << 7) - 1))
+		ok = true;
+
+	      if (!ok)
 		{
 		  fprintf (stderr, "frame INDEX out of range:");
 		  debug_rtx (x);
