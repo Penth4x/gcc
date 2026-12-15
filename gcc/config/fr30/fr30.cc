@@ -596,6 +596,52 @@ fr30_print_operand (FILE *file, rtx x, int code)
 	}
       return;
 
+    case 'N':
+      /* Print the FR60 bit-instruction nibble for a high-nibble mask
+	 (0x10..0xF0): the mask shifted right by 4, 1..15.  */
+      if (GET_CODE (x) != CONST_INT
+	  || INTVAL (x) == 0
+	  || (INTVAL (x) & 0x0f) != 0)
+	output_operand_lossage ("fr30_print_operand: invalid operand to %%N code");
+      else
+	fprintf (file, HOST_WIDE_INT_PRINT_DEC, (HOST_WIDE_INT)
+		 (((unsigned HOST_WIDE_INT) INTVAL (x) >> 4) & 0xf));
+      return;
+
+    case 'C':
+      /* Print the FR60 BANDL nibble: the low nibble of an AND keep-mask
+	 whose high nibble is all-ones (0xF0|u4 == mask).  */
+      if (GET_CODE (x) != CONST_INT)
+	output_operand_lossage ("fr30_print_operand: invalid operand to %%C code");
+      else
+	{
+	  HOST_WIDE_INT keep = (HOST_WIDE_INT)
+	    ((unsigned HOST_WIDE_INT) INTVAL (x) & 0xff);
+	  if ((keep & 0xf0) != 0xf0 || (keep & 0x0f) == 0x0f)
+	    output_operand_lossage ("fr30_print_operand: invalid operand to %%C code");
+	  else
+	    fprintf (file, HOST_WIDE_INT_PRINT_DEC, keep & 0xf);
+	}
+      return;
+
+    case 'D':
+      /* Print the FR60 BANDH nibble: the high nibble of an AND keep-mask
+	 whose low nibble is all-ones ((u4<<4)|0x0F == mask).  */
+      if (GET_CODE (x) != CONST_INT)
+	output_operand_lossage ("fr30_print_operand: invalid operand to %%D code");
+      else
+	{
+	  HOST_WIDE_INT keep = (HOST_WIDE_INT)
+	    ((unsigned HOST_WIDE_INT) INTVAL (x) & 0xff);
+	  if ((keep & 0x0f) != 0x0f || (keep >> 4) == 0xf)
+	    output_operand_lossage ("fr30_print_operand: invalid operand to %%D code");
+	  else
+	    fprintf (file, HOST_WIDE_INT_PRINT_DEC,
+		     (HOST_WIDE_INT)
+		     (((unsigned HOST_WIDE_INT) keep >> 4) & 0xf));
+	}
+      return;
+
     case 'x':
       if (GET_CODE (x) != CONST_INT
 	  || INTVAL (x) < 16

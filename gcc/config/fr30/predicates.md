@@ -111,3 +111,20 @@
 	 && INTVAL (op) >= -16
 	 && INTVAL (op) <=  15));
 })
+
+;; Returns true if OP is a nonzero QI/byte immediate whose set bits all lie
+;; in the low nibble (0x1..0xF) -- an FR60 BORL/BANDL/BEORL/BTSTL operand.
+
+(define_predicate "fr30_low_nibble_mask"
+  (and (match_code "const_int")
+       (and (match_test "INTVAL (op) != 0")
+	    (match_test "(INTVAL (op) & ~0xf) == 0"))))
+
+;; Returns true if OP is a nonzero QI/byte immediate whose set bits all lie
+;; in the high nibble (0x10..0xF0, multiples of 16) -- an FR60
+;; BORH/BANDH/BEORH/BTSTH operand.
+
+(define_predicate "fr30_high_nibble_mask"
+  (and (match_code "const_int")
+       (and (match_test "INTVAL (op) != 0")
+	    (match_test "(INTVAL (op) & 0x0f) == 0"))))
