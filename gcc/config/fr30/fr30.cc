@@ -506,19 +506,28 @@ fr30_expand_epilogue (void)
   /* Perform the inversion operations of the prologue.  */
   gcc_assert (current_frame_info.initialised);
 
-  /* Pop local variables and arguments off the stack.
-     If frame_pointer_needed is TRUE then the frame pointer register
-     has actually been used as a frame pointer, and we can recover
-     the stack pointer from it, otherwise we must unwind the stack
-     manually.  */
-  if (current_frame_info.frame_size > 0)
+  /* LEAVE is the exact inverse of ENTER, INCLUDING frame_size 0:
+     ENTER 0 is the plain "push r14" prologue, LEAVE 0 the matching
+     pop+dealloc.  Emit it whenever the prologue saved the frame
+     pointer, regardless of frame size.  Stock pairs every ENTER with
+     LEAVE (main 2657/2259; fcc never splits the pair); the old
+     frame_size>0 gate left enter-0 functions on the manual
+     "ld @r15+,r14; add N,r15" path.  */
+  /* Mirror the prologue's ENTER branch EXACTLY: enter fires when
+     save_fp && frame_size < 1016; big frames use st r14,@-r15 + manual
+     alloc (r14 keeps the caller value) and must unwind manually
+     (add + pop below), LEAVE there would be r15 = caller_r14+4 = garbage.  */
+  if (current_frame_info.save_fp
+      && current_frame_info.frame_size < ((1 << 10) - UNITS_PER_WORD))
     {
-      if (current_frame_info.save_fp && frame_pointer_needed)
-	{
-	  emit_insn (gen_leave_func ());
-	  current_frame_info.save_fp = 0;
-	}
-      else if (current_frame_info.frame_size <= 508)
+      emit_insn (gen_leave_func ());
+      current_frame_info.save_fp = 0;
+      /* Pretend args are pushed BEFORE the saved registers, so their
+	 dealloc stays after the register pops (below), untouched here.  */
+    }
+  else if (current_frame_info.frame_size > 0)
+    {
+      if (current_frame_info.frame_size <= 508)
 	emit_insn (gen_add_to_stack
 		   (GEN_INT (current_frame_info.frame_size)));
       else
