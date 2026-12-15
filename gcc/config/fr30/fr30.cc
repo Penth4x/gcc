@@ -106,6 +106,7 @@ struct fr30_frame_info
   unsigned int save_fp;		/* Nonzero if frame pointer must be saved.  */
   unsigned int save_rp;		/* Nonzero if return pointer must be saved.  */
   int          initialised;	/* Nonzero if frame size already calculated.  */
+     int used_enter;	/* Nonzero if prologue emitted ENTER (R14 = frame link).  */
 };
 
 /* Current frame information calculated by fr30_compute_frame_size().  */
@@ -328,6 +329,7 @@ fr30_compute_frame_size (int from_reg, int to_reg)
   current_frame_info.total_size   = args_size + var_size + reg_size + pretend_size;
   current_frame_info.gmask	  = gmask;
   current_frame_info.initialised  = reload_completed;
+  current_frame_info.used_enter    = 0;
 
   /* Calculate the required distance.  */
   return_value = 0;
@@ -427,6 +429,7 @@ fr30_expand_prologue (void)
 
 	  insn = emit_insn (gen_enter_func (GEN_INT (enter_size)));
           RTX_FRAME_RELATED_P (insn) = 1;
+	  current_frame_info.used_enter = 1;
 
 	  pattern = PATTERN (insn);
 
@@ -513,12 +516,15 @@ fr30_expand_epilogue (void)
      LEAVE (main 2657/2259; fcc never splits the pair); the old
      frame_size>0 gate left enter-0 functions on the manual
      "ld @r15+,r14; add N,r15" path.  */
-  /* Mirror the prologue's ENTER branch EXACTLY: enter fires when
-     save_fp && frame_size < 1016; big frames use st r14,@-r15 + manual
-     alloc (r14 keeps the caller value) and must unwind manually
-     (add + pop below), LEAVE there would be r15 = caller_r14+4 = garbage.  */
-  if (current_frame_info.save_fp
-      && current_frame_info.frame_size < ((1 << 10) - UNITS_PER_WORD))
+  /* LEAVE iff ENTER ran (used_enter flag, set at expansion time) AND
+     r14 was never allocated as scratch.  frame_pointer_needed is
+     gcc's ONLY guarantee RA kept r14 unallocated; with
+     !frame_pointer_needed RA may assign r14 to a callee-saved
+     variable, the body clobbers the frame link, and leave computes
+     r15 = r14_garbage + 4 and r14 = [garbage] (v10 gate: ret:d ->
+     0x00000000, the rp-pop went wild).  The flag gives prologue/
+     epilogue symmetry; frame_pointer_needed gives r14 integrity.  */
+  if (current_frame_info.used_enter && frame_pointer_needed)
     {
       emit_insn (gen_leave_func ());
       current_frame_info.save_fp = 0;
