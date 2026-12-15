@@ -79,7 +79,10 @@ along with GCC; see the file COPYING3.  If not see
 
 #define STACK_BOUNDARY 32
 
-#define FUNCTION_BOUNDARY 32
+/* FR30/FR60 instructions are 16-bit aligned (all call/jmp/branch/vector
+   targets are 2-byte aligned; stock K10D functions start on both 4n and 4n+2).
+   Using 16 avoids 2-byte zero-padding before ~half of all functions.  */
+#define FUNCTION_BOUNDARY 16
 
 #define BIGGEST_ALIGNMENT 32
 
