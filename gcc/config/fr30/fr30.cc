@@ -31,6 +31,7 @@
 #include "tree.h"
 #include "stringpool.h"
 #include "attribs.h"
+#include "diagnostic-core.h"
 #include "df.h"
 #include "memmodel.h"
 #include "emit-rtl.h"
@@ -160,6 +161,65 @@ static int fr30_num_arg_regs (const function_arg_info &);
 #define TARGET_PROMOTE_PROTOTYPES hook_bool_const_tree_true
 #undef  TARGET_PASS_BY_REFERENCE
 #define TARGET_PASS_BY_REFERENCE hook_pass_by_reference_must_pass_in_stack
+
+/* --- interrupt handler support (fcc __interrupt parity) --- */
+
+/* Return true if the function has the "interrupt" attribute.  */
+static bool
+fr30_is_interrupt_func (void)
+{
+  return (current_function_decl != NULL_TREE
+	  && lookup_attribute ("interrupt",
+			       DECL_ATTRIBUTES (current_function_decl)) != NULL);
+}
+
+static tree
+fr30_handle_interrupt_attribute (tree *node, tree name,
+				  tree args ATTRIBUTE_UNUSED,
+				  int flags ATTRIBUTE_UNUSED,
+				  bool *no_add_attrs)
+{
+  if (TREE_CODE (*node) != FUNCTION_TYPE
+      && TREE_CODE (*node) != FUNCTION_DECL
+      && TREE_CODE (*node) != FIELD_DECL
+      && TREE_CODE (*node) != TYPE_DECL)
+    {
+      warning (OPT_Wattributes, "%qE attribute only applies to functions",
+	       name);
+      *no_add_attrs = true;
+    }
+
+  /* Interrupt handlers take no arguments.  */
+  tree func_type = *node;
+  if (TREE_CODE (func_type) == FUNCTION_DECL)
+    func_type = TREE_TYPE (func_type);
+  if (TREE_CODE (func_type) == FUNCTION_TYPE)
+    {
+      tree parms = TYPE_ARG_TYPES (func_type);
+      if (parms != void_list_node)
+	{
+	  error ("interrupt handlers cannot have arguments");
+	  *no_add_attrs = true;
+	}
+    }
+
+  return NULL_TREE;
+}
+
+
+/* Table of FR30-specific attributes.  */
+TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
+  {
+    /* { name, min_num_args, max_num_args, decl_req, type_req, fn_type_req,
+	 affects_type_identity, handler, exclude } */
+    { "interrupt",	0, 0, true,  false, false, false,
+      fr30_handle_interrupt_attribute, NULL },
+  }
+);
+
+#undef  TARGET_ATTRIBUTE_TABLE
+#define TARGET_ATTRIBUTE_TABLE		fr30_attribute_table
+
 #undef  TARGET_ARG_PARTIAL_BYTES
 #define TARGET_ARG_PARTIAL_BYTES fr30_arg_partial_bytes
 #undef  TARGET_FUNCTION_ARG
@@ -284,6 +344,29 @@ fr30_expand_prologue (void)
 
   if (! current_frame_info.initialised)
     fr30_compute_frame_size (0, 0);
+
+  /* Interrupt handlers: save the entire machine state exactly as fcc
+     does (STM0 R0-R7, STM1 R12-R13, MDH, MDL, RP), then fall through to
+     the normal prologue (which will save nothing extra unless the frame
+     needs it).  */
+  if (fr30_is_interrupt_func ())
+    {
+      for (regno = 7; regno >= 0; regno --)
+	{
+	  insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, regno)));
+	  RTX_FRAME_RELATED_P (insn) = 1;
+	}
+      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, 12)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, 13)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, MD_HIGH_REGNUM)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, MD_LOW_REGNUM)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, RETURN_POINTER_REGNUM)));
+      RTX_FRAME_RELATED_P (insn) = 1;
+    }
 
   /* This cases shouldn't happen.  Catch it now.  */
   gcc_assert (current_frame_info.total_size || !current_frame_info.gmask);
@@ -450,6 +533,21 @@ fr30_expand_epilogue (void)
 
   /* Reset state info for each function.  */
   current_frame_info = zero_frame_info;
+
+  /* Interrupt handlers: restore the machine state in reverse order of
+     the prologue pushes, then RETI.  */
+  if (fr30_is_interrupt_func ())
+    {
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, RETURN_POINTER_REGNUM)));
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, MD_LOW_REGNUM)));
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, MD_HIGH_REGNUM)));
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, 13)));
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, 12)));
+      for (regno = 0; regno < 8; regno ++)
+	emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, regno)));
+      emit_jump_insn (gen_return_from_interrupt ());
+      return;
+    }
 
   emit_jump_insn (gen_return_from_func ());
 }
