@@ -464,6 +464,84 @@ fr30_compute_frame_size (int from_reg, int to_reg)
    some cases, it might be necessary to emit a barrier instruction as the last
    insn to prevent such scheduling.  */
 
+/* Emit stm0/stm1 (or single movsi_push) for MASK (all bits in 0..7 or 8..14).
+   Hardware pushes in descending register order (highest reg at SP-4).  */
+static void
+fr30_emit_stm (unsigned int mask)
+{
+  int regs[8];
+  int n = 0;
+
+  for (int regno = 14; regno >= 0; regno--)
+    if (mask & (1u << regno))
+      regs[n++] = regno;
+
+  if (n == 0)
+    return;
+
+  if (n == 1)
+    {
+      rtx_insn *insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, regs[0])));
+      RTX_FRAME_RELATED_P (insn) = 1;
+      return;
+    }
+
+  rtvec vec = rtvec_alloc (n + 1);
+  rtx sp_adj = gen_rtx_SET (stack_pointer_rtx,
+			    plus_constant (Pmode, stack_pointer_rtx, -4 * n));
+  RTX_FRAME_RELATED_P (sp_adj) = 1;
+  RTVEC_ELT (vec, 0) = sp_adj;
+
+  for (int k = 0; k < n; k++)
+    {
+      rtx addr = plus_constant (Pmode, stack_pointer_rtx, -4 * (k + 1));
+      rtx st = gen_rtx_SET (gen_frame_mem (Pmode, addr),
+			    gen_rtx_REG (Pmode, regs[k]));
+      RTX_FRAME_RELATED_P (st) = 1;
+      RTVEC_ELT (vec, k + 1) = st;
+    }
+
+  rtx_insn *insn = emit_insn (gen_rtx_PARALLEL (VOIDmode, vec));
+  RTX_FRAME_RELATED_P (insn) = 1;
+}
+
+/* Emit ldm0/ldm1 (or single movsi_pop) for MASK (all bits in 0..7 or 8..14).
+   Hardware pops in ascending register order (lowest reg from @SP).  */
+static void
+fr30_emit_ldm (unsigned int mask)
+{
+  int regs[8];
+  int n = 0;
+
+  for (int regno = 0; regno <= 14; regno++)
+    if (mask & (1u << regno))
+      regs[n++] = regno;
+
+  if (n == 0)
+    return;
+
+  if (n == 1)
+    {
+      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, regs[0])));
+      return;
+    }
+
+  rtvec vec = rtvec_alloc (n + 1);
+  RTVEC_ELT (vec, 0) = gen_rtx_SET (stack_pointer_rtx,
+				    plus_constant (Pmode, stack_pointer_rtx,
+						   4 * n));
+  for (int k = 0; k < n; k++)
+    {
+      rtx addr = (k == 0)
+		 ? stack_pointer_rtx
+		 : plus_constant (Pmode, stack_pointer_rtx, 4 * k);
+      RTVEC_ELT (vec, k + 1) = gen_rtx_SET (gen_rtx_REG (Pmode, regs[k]),
+					    gen_frame_mem (Pmode, addr));
+    }
+
+  emit_insn (gen_rtx_PARALLEL (VOIDmode, vec));
+}
+
 void
 fr30_expand_prologue (void)
 {
@@ -479,15 +557,8 @@ fr30_expand_prologue (void)
      needs it).  */
   if (fr30_is_interrupt_func ())
     {
-      for (regno = 7; regno >= 0; regno --)
-	{
-	  insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, regno)));
-	  RTX_FRAME_RELATED_P (insn) = 1;
-	}
-      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, 12)));
-      RTX_FRAME_RELATED_P (insn) = 1;
-      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, 13)));
-      RTX_FRAME_RELATED_P (insn) = 1;
+      fr30_emit_stm (0x00ff);
+      fr30_emit_stm (0x3000);
       insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, MD_HIGH_REGNUM)));
       RTX_FRAME_RELATED_P (insn) = 1;
       insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, MD_LOW_REGNUM)));
@@ -503,26 +574,19 @@ fr30_expand_prologue (void)
   if (current_frame_info.pretend_size)
     {
       int regs_to_save = current_frame_info.pretend_size / UNITS_PER_WORD;
+      unsigned int pmask = 0;
 
       /* Push argument registers into the pretend arg area.  */
       for (regno = FIRST_ARG_REGNUM + FR30_NUM_ARG_REGS; regno --, regs_to_save --;)
-        {
-	  insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, regno)));
-	  RTX_FRAME_RELATED_P (insn) = 1;
-	}
+	pmask |= (1u << regno);
+      fr30_emit_stm (pmask);
     }
 
   if (current_frame_info.gmask)
     {
-      /* Save any needed call-saved regs.  */
-      for (regno = STACK_POINTER_REGNUM; regno--;)
-	{
-	  if ((current_frame_info.gmask & (1 << regno)) != 0)
-	    {
-	      insn = emit_insn (gen_movsi_push (gen_rtx_REG (Pmode, regno)));
-	      RTX_FRAME_RELATED_P (insn) = 1;
-	    }
-	}
+      /* Save any needed call-saved regs (descending: high bank then low bank).  */
+      fr30_emit_stm (current_frame_info.gmask & 0x7f00u);
+      fr30_emit_stm (current_frame_info.gmask & 0x00ffu);
     }
 
   /* Save return address if necessary.  */
@@ -618,8 +682,6 @@ fr30_expand_prologue (void)
 void
 fr30_expand_epilogue (void)
 {
-  int regno;
-
   /* Perform the inversion operations of the prologue.  */
   gcc_assert (current_frame_info.initialised);
 
@@ -665,9 +727,12 @@ fr30_expand_epilogue (void)
   if (current_frame_info.save_rp)
     emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, RETURN_POINTER_REGNUM)));
 
-  for (regno = 0; regno < STACK_POINTER_REGNUM; regno ++)
-    if (current_frame_info.gmask & (1 << regno))
-      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, regno)));
+  if (current_frame_info.gmask)
+    {
+      /* Restore call-saved regs in exact inverse order (low bank then high bank).  */
+      fr30_emit_ldm (current_frame_info.gmask & 0x00ffu);
+      fr30_emit_ldm (current_frame_info.gmask & 0x7f00u);
+    }
 
   if (current_frame_info.pretend_size)
     emit_insn (gen_add_to_stack (GEN_INT (current_frame_info.pretend_size)));
@@ -682,10 +747,8 @@ fr30_expand_epilogue (void)
       emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, RETURN_POINTER_REGNUM)));
       emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, MD_LOW_REGNUM)));
       emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, MD_HIGH_REGNUM)));
-      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, 13)));
-      emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, 12)));
-      for (regno = 0; regno < 8; regno ++)
-	emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, regno)));
+      fr30_emit_ldm (0x3000);
+      fr30_emit_ldm (0x00ff);
       emit_jump_insn (gen_return_from_interrupt ());
       return;
     }
@@ -1180,6 +1243,155 @@ fr30_check_multiple_regs (rtx *operands, int num_operands, int descending)
     }
 
   return 1;
+}
+
+/* Validate a PARALLEL RTL representing FR30 stm0/stm1.  */
+bool
+fr30_stm_operation_p (rtx op)
+{
+  if (GET_CODE (op) != PARALLEL)
+    return false;
+  int count = XVECLEN (op, 0);
+  if (count < 3 || count > 9)
+    return false;
+  int n = count - 1;
+
+  rtx elt0 = XVECEXP (op, 0, 0);
+  if (GET_CODE (elt0) != SET
+      || !REG_P (SET_DEST (elt0))
+      || REGNO (SET_DEST (elt0)) != STACK_POINTER_REGNUM
+      || GET_CODE (SET_SRC (elt0)) != PLUS
+      || !REG_P (XEXP (SET_SRC (elt0), 0))
+      || REGNO (XEXP (SET_SRC (elt0), 0)) != STACK_POINTER_REGNUM
+      || !CONST_INT_P (XEXP (SET_SRC (elt0), 1))
+      || INTVAL (XEXP (SET_SRC (elt0), 1)) != -4 * n)
+    return false;
+
+  int bank = -1;
+  int prev = 15;
+  for (int i = 1; i < count; i++)
+    {
+      rtx e = XVECEXP (op, 0, i);
+      if (GET_CODE (e) != SET
+	  || !MEM_P (SET_DEST (e))
+	  || GET_MODE (SET_DEST (e)) != SImode
+	  || !REG_P (SET_SRC (e))
+	  || GET_MODE (SET_SRC (e)) != SImode)
+	return false;
+      rtx addr = XEXP (SET_DEST (e), 0);
+      if (GET_CODE (addr) != PLUS
+	  || !REG_P (XEXP (addr, 0))
+	  || REGNO (XEXP (addr, 0)) != STACK_POINTER_REGNUM
+	  || !CONST_INT_P (XEXP (addr, 1))
+	  || INTVAL (XEXP (addr, 1)) != -4 * i)
+	return false;
+      int r = (int) REGNO (SET_SRC (e));
+      if (r >= 15 || r >= prev)
+	return false;
+      int b = (r >= 8) ? 1 : 0;
+      if (bank == -1)
+	bank = b;
+      else if (bank != b)
+	return false;
+      prev = r;
+    }
+  return true;
+}
+
+/* Validate a PARALLEL RTL representing FR30 ldm0/ldm1.  */
+bool
+fr30_ldm_operation_p (rtx op)
+{
+  if (GET_CODE (op) != PARALLEL)
+    return false;
+  int count = XVECLEN (op, 0);
+  if (count < 3 || count > 9)
+    return false;
+  int n = count - 1;
+
+  rtx elt0 = XVECEXP (op, 0, 0);
+  if (GET_CODE (elt0) != SET
+      || !REG_P (SET_DEST (elt0))
+      || REGNO (SET_DEST (elt0)) != STACK_POINTER_REGNUM
+      || GET_CODE (SET_SRC (elt0)) != PLUS
+      || !REG_P (XEXP (SET_SRC (elt0), 0))
+      || REGNO (XEXP (SET_SRC (elt0), 0)) != STACK_POINTER_REGNUM
+      || !CONST_INT_P (XEXP (SET_SRC (elt0), 1))
+      || INTVAL (XEXP (SET_SRC (elt0), 1)) != 4 * n)
+    return false;
+
+  int bank = -1;
+  int prev = -1;
+  for (int i = 1; i < count; i++)
+    {
+      rtx e = XVECEXP (op, 0, i);
+      if (GET_CODE (e) != SET
+	  || !REG_P (SET_DEST (e))
+	  || GET_MODE (SET_DEST (e)) != SImode
+	  || !MEM_P (SET_SRC (e))
+	  || GET_MODE (SET_SRC (e)) != SImode)
+	return false;
+      rtx addr = XEXP (SET_SRC (e), 0);
+      if (i == 1)
+	{
+	  if (!REG_P (addr) || REGNO (addr) != STACK_POINTER_REGNUM)
+	    return false;
+	}
+      else
+	{
+	  if (GET_CODE (addr) != PLUS
+	      || !REG_P (XEXP (addr, 0))
+	      || REGNO (XEXP (addr, 0)) != STACK_POINTER_REGNUM
+	      || !CONST_INT_P (XEXP (addr, 1))
+	      || INTVAL (XEXP (addr, 1)) != 4 * (i - 1))
+	    return false;
+	}
+      int r = (int) REGNO (SET_DEST (e));
+      if (r >= 15 || r <= prev)
+	return false;
+      int b = (r >= 8) ? 1 : 0;
+      if (bank == -1)
+	bank = b;
+      else if (bank != b)
+	return false;
+      prev = r;
+    }
+  return true;
+}
+
+const char *
+fr30_output_stm (rtx op)
+{
+  static char buf[64];
+  int count = XVECLEN (op, 0);
+  int first_reg = (int) REGNO (SET_SRC (XVECEXP (op, 0, count - 1)));
+  int pos = snprintf (buf, sizeof (buf), "stm%d\t(", first_reg >= 8 ? 1 : 0);
+  /* Print in ascending order using canonical rN names (gas rejects ac/fp).  */
+  for (int i = count - 1; i >= 1; i--)
+    {
+      int r = (int) REGNO (SET_SRC (XVECEXP (op, 0, i)));
+      pos += snprintf (buf + pos, sizeof (buf) - pos, "%sr%d",
+		       (i < count - 1) ? ", " : "", r);
+    }
+  snprintf (buf + pos, sizeof (buf) - pos, ")");
+  return buf;
+}
+
+const char *
+fr30_output_ldm (rtx op)
+{
+  static char buf[64];
+  int count = XVECLEN (op, 0);
+  int first_reg = (int) REGNO (SET_DEST (XVECEXP (op, 0, 1)));
+  int pos = snprintf (buf, sizeof (buf), "ldm%d\t(", first_reg >= 8 ? 1 : 0);
+  for (int i = 1; i < count; i++)
+    {
+      int r = (int) REGNO (SET_DEST (XVECEXP (op, 0, i)));
+      pos += snprintf (buf + pos, sizeof (buf) - pos, "%sr%d",
+		       (i > 1) ? ", " : "", r);
+    }
+  snprintf (buf + pos, sizeof (buf) - pos, ")");
+  return buf;
 }
 
 int

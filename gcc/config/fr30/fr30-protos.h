@@ -23,6 +23,10 @@ extern unsigned int fr30_compute_frame_size (int, int);
 
 #ifdef RTX_CODE
 extern int   fr30_check_multiple_regs (rtx *, int, int);
+extern bool  fr30_stm_operation_p (rtx);
+extern bool  fr30_ldm_operation_p (rtx);
+extern const char *fr30_output_stm (rtx);
+extern const char *fr30_output_ldm (rtx);
 extern void  fr30_print_operand (FILE *, rtx, int);
 extern void  fr30_print_operand_address (FILE *, rtx);
 extern rtx_insn *fr30_move_double (rtx *);

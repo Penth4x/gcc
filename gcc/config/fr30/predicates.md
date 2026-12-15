@@ -51,6 +51,18 @@
      && REGNO (op) <= 7);
 })
 
+(define_special_predicate "fr30_stm_operation"
+  (match_code "parallel")
+{
+  return fr30_stm_operation_p (op);
+})
+
+(define_special_predicate "fr30_ldm_operation"
+  (match_code "parallel")
+{
+  return fr30_ldm_operation_p (op);
+})
+
 ;; Returns TRUE if OP is a valid operand of a DImode operation.
 
 (define_predicate "di_operand"
