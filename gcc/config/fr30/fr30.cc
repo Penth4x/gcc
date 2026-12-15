@@ -301,8 +301,20 @@ fr30_compute_frame_size (int from_reg, int to_reg)
 	}
     }
 
+  /* Interrupt handlers: the interrupt save list (R0-R7, R12, R13, MDH,
+     MDL, RP) already preserves every call-clobbered register the normal
+     path would save.  Clear the overlap so non-leaf handlers do not push
+     RP (and R12/R13) twice.  R8-R11/R14 stays if the handler uses them.  */
+  if (fr30_is_interrupt_func ())
+    {
+      gmask &= ~0x30ffu;	/* R0-R7 | R12 | R13 */
+      reg_size = __builtin_popcount (gmask) * UNITS_PER_WORD;
+    }
+
   current_frame_info.save_fp = MUST_SAVE_FRAME_POINTER;
   current_frame_info.save_rp = MUST_SAVE_RETURN_POINTER;
+  if (fr30_is_interrupt_func ())
+    current_frame_info.save_rp = 0;
 
   reg_size += (current_frame_info.save_fp + current_frame_info.save_rp)
 	       * UNITS_PER_WORD;
