@@ -259,6 +259,9 @@ TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
 #define TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P \
   fr30_small_register_classes_for_mode_p
 
+#undef TARGET_NARROW_VOLATILE_BITFIELD
+#define TARGET_NARROW_VOLATILE_BITFIELD hook_bool_void_true
+
 #undef TARGET_ASM_TRAMPOLINE_TEMPLATE
 #define TARGET_ASM_TRAMPOLINE_TEMPLATE fr30_asm_trampoline_template
 #undef TARGET_TRAMPOLINE_INIT

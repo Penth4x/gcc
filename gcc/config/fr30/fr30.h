@@ -564,6 +564,10 @@ enum reg_class
    accesses, using word accesses is preferable since it may eliminate
    subsequent memory access if subsequent accesses occur to other fields in the
    same word of the structure, but to different bytes.  */
+/* Keep SLOW_BYTE_ACCESS 1 so GCC does not narrow non-volatile 16/32-bit MMIO
+   reads (e.g. gpio_dsp_ack_check's *(ushort *)p & 0x400) to 8-bit ldub.
+   Volatile bitfield narrowing (BITS8) is controlled separately by
+   TARGET_NARROW_VOLATILE_BITFIELD in fr30.cc.  */
 #define SLOW_BYTE_ACCESS 1
 
 /*}}}*/ 
