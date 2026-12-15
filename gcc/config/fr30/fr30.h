@@ -246,6 +246,7 @@ enum reg_class
   NO_REGS,
   MULTIPLY_32_REG,	/* the MDL register as used by the MULH, MULUH insns */
   MULTIPLY_64_REG,	/* the MDH,MDL register pair as used by MUL and MULU */
+  R13_REGS,		/* R13 (ac), index register for @(R13, Rj) addressing */
   LOW_REGS,		/* registers 0 through 7 */
   HIGH_REGS,		/* registers 8 through 15 */
   REAL_REGS,		/* i.e. all the general hardware registers on the FR30 */
@@ -263,6 +264,7 @@ enum reg_class
   "NO_REGS",		\
   "MULTIPLY_32_REG",	\
   "MULTIPLY_64_REG",	\
+  "R13_REGS",		\
   "LOW_REGS", 		\
   "HIGH_REGS", 		\
   "REAL_REGS",		\
@@ -284,17 +286,24 @@ enum reg_class
   { 0 },						\
   { 1 << MD_LOW_REGNUM },				\
   { (1 << MD_LOW_REGNUM) | (1 << MD_HIGH_REGNUM) },	\
+  { 1 << ACCUMULATOR_REGNUM },				\
   { (1 << 8) - 1 },					\
   { ((1 << 8) - 1) << 8 },				\
   { (1 << CONDITION_CODE_REGNUM) - 1 },			\
   { (1 << FIRST_PSEUDO_REGISTER) - 1 }			\
 }
 
+/* Allocate general caller-saved registers before R13 so R13 remains free
+   as the @(R13, Rj) index/reload register (following SuperH's R0 order).  */
+#define REG_ALLOC_ORDER \
+  { 1, 2, 3, 4, 5, 6, 7, 12, 13, 8, 9, 10, 11, 14, 0, 15, 16, 17, 18, 19, 20 }
+
 /* A C expression whose value is a register class containing hard register
    REGNO.  In general there is more than one such class; choose a class which
    is "minimal", meaning that no smaller class also contains the register.  */
 #define REGNO_REG_CLASS(REGNO) 			\
-  ( (REGNO) < 8 ? LOW_REGS			\
+  ( (REGNO) == ACCUMULATOR_REGNUM ? R13_REGS	\
+  : (REGNO) < 8 ? LOW_REGS			\
   : (REGNO) < CONDITION_CODE_REGNUM ? HIGH_REGS	\
   : (REGNO) == MD_LOW_REGNUM ? MULTIPLY_32_REG	\
   : (REGNO) == MD_HIGH_REGNUM ? MULTIPLY_64_REG	\
@@ -309,25 +318,24 @@ enum reg_class
    register must belong.  An index register is one used in an address where its
    value is either multiplied by a scale factor or added to another register
    (as well as added to a displacement).  */
-#define INDEX_REG_CLASS REAL_REGS
+#define INDEX_REG_CLASS R13_REGS
+
+#define FR30_BASE_REGNO_P(NUM) (((unsigned) (NUM)) <= STACK_POINTER_REGNUM)
 
 /* A C expression which is nonzero if register number NUM is suitable for use
    as a base register in operand addresses.  It may be either a suitable hard
    register or a pseudo register that has been allocated such a hard register.  */
-#define REGNO_OK_FOR_BASE_P(NUM) 1
+#define REGNO_OK_FOR_BASE_P(NUM)					\
+  (FR30_BASE_REGNO_P (NUM)						\
+   || (reg_renumber && FR30_BASE_REGNO_P (reg_renumber[(NUM)])))
 
 /* A C expression which is nonzero if register number NUM is suitable for use
    as an index register in operand addresses.  It may be either a suitable hard
-   register or a pseudo register that has been allocated such a hard register.
-
-   The difference between an index register and a base register is that the
-   index register may be scaled.  If an address involves the sum of two
-   registers, neither one of them scaled, then either one may be labeled the
-   "base" and the other the "index"; but whichever labeling is used must fit
-   the machine's constraints of which registers may serve in each capacity.
-   The compiler will try both labelings, looking for one that is valid, and
-   will reload one or both registers only if neither labeling works.  */
-#define REGNO_OK_FOR_INDEX_P(NUM) 1
+   register or a pseudo register that has been allocated such a hard register.  */
+#define REGNO_OK_FOR_INDEX_P(NUM)					\
+  ((NUM) == ACCUMULATOR_REGNUM						\
+   || (reg_renumber							\
+       && (unsigned) reg_renumber[(NUM)] == ACCUMULATOR_REGNUM))
 
 #define CLASS_MAX_NREGS(CLASS, MODE) targetm.hard_regno_nregs (0, MODE)
 
@@ -527,94 +535,20 @@ enum reg_class
 
 /* A number, the maximum number of registers that can appear in a valid memory
    address.  Note that it is up to you to specify a value equal to the maximum
-   number that `GO_IF_LEGITIMATE_ADDRESS' would ever accept.  */
-#define MAX_REGS_PER_ADDRESS 1
+   number that `TARGET_LEGITIMATE_ADDRESS_P' would ever accept.  */
+#define MAX_REGS_PER_ADDRESS 2
 
-/* A C compound statement with a conditional `goto LABEL;' executed if X (an
-   RTX) is a legitimate memory address on the target machine for a memory
-   operand of mode MODE.  */
-
-/* On the FR30 we only have one real addressing mode - an address in a
-   register.  There are three special cases however:
-
+/* On the FR30/FR60 we have:
+   * register indirect: @Ri
    * indexed addressing using small positive offsets from the stack pointer
-
+     @(R15, udisp6) for 32-bit word loads/stores
    * indexed addressing using small signed offsets from the frame pointer
+     @(R14, disp10/9/8)
+   * register plus register addressing using R13 as the index register:
+     @(R13, Rj) for QI/HI/SI/SF loads and stores.
 
-   * register plus register addressing using R13 as the base register.
-
-   At the moment we only support the first two of these special cases.  */
-
-#ifdef REG_OK_STRICT
-#define GO_IF_LEGITIMATE_ADDRESS(MODE, X, LABEL)			\
-  do									\
-    {									\
-      if (GET_CODE (X) == REG && REG_OK_FOR_BASE_P (X))			\
-        goto LABEL;							\
-      if (GET_CODE (X) == PLUS						\
-	  && ((MODE) == SImode || (MODE) == SFmode)			\
-	  && GET_CODE (XEXP (X, 0)) == REG				\
-          && REGNO (XEXP (X, 0)) == STACK_POINTER_REGNUM		\
-	  && GET_CODE (XEXP (X, 1)) == CONST_INT			\
-	  && IN_RANGE (INTVAL (XEXP (X, 1)), 0, (1 <<  6) - 4))		\
-	goto LABEL;							\
-      if (GET_CODE (X) == PLUS						\
-	  && ((MODE) == SImode || (MODE) == SFmode)			\
-	  && GET_CODE (XEXP (X, 0)) == REG				\
-          && REGNO (XEXP (X, 0)) == FRAME_POINTER_REGNUM		\
-	  && GET_CODE (XEXP (X, 1)) == CONST_INT			\
-	  && IN_RANGE (INTVAL (XEXP (X, 1)), -(1 << 9), (1 <<  9) - 4))	\
-        goto LABEL;							\
-    }									\
-  while (0)
-#else
-#define GO_IF_LEGITIMATE_ADDRESS(MODE, X, LABEL)			\
-  do									\
-    {									\
-      if (GET_CODE (X) == REG && REG_OK_FOR_BASE_P (X))			\
-        goto LABEL;							\
-      if (GET_CODE (X) == PLUS						\
-	  && ((MODE) == SImode || (MODE) == SFmode)			\
-	  && GET_CODE (XEXP (X, 0)) == REG				\
-          && REGNO (XEXP (X, 0)) == STACK_POINTER_REGNUM		\
-	  && GET_CODE (XEXP (X, 1)) == CONST_INT			\
-	  && IN_RANGE (INTVAL (XEXP (X, 1)), 0, (1 <<  6) - 4))		\
-	goto LABEL;							\
-      if (GET_CODE (X) == PLUS						\
-	  && ((MODE) == SImode || (MODE) == SFmode)			\
-	  && GET_CODE (XEXP (X, 0)) == REG				\
-          && (REGNO (XEXP (X, 0)) == FRAME_POINTER_REGNUM		\
-	      || REGNO (XEXP (X, 0)) == ARG_POINTER_REGNUM)		\
-	  && GET_CODE (XEXP (X, 1)) == CONST_INT			\
-	  && IN_RANGE (INTVAL (XEXP (X, 1)), -(1 << 9), (1 <<  9) - 4))	\
-        goto LABEL;							\
-    }									\
-  while (0)
-#endif
-
-/* A C expression that is nonzero if X (assumed to be a `reg' RTX) is valid for
-   use as a base register.  For hard registers, it should always accept those
-   which the hardware permits and reject the others.  Whether the macro accepts
-   or rejects pseudo registers must be controlled by `REG_OK_STRICT' as
-   described above.  This usually requires two variant definitions, of which
-   `REG_OK_STRICT' controls the one actually used.  */
-#ifdef REG_OK_STRICT
-#define REG_OK_FOR_BASE_P(X) (((unsigned) REGNO (X)) <= STACK_POINTER_REGNUM)
-#else
-#define REG_OK_FOR_BASE_P(X) 1
-#endif
-
-/* A C expression that is nonzero if X (assumed to be a `reg' RTX) is valid for
-   use as an index register.
-
-   The difference between an index register and a base register is that the
-   index register may be scaled.  If an address involves the sum of two
-   registers, neither one of them scaled, then either one may be labeled the
-   "base" and the other the "index"; but whichever labeling is used must fit
-   the machine's constraints of which registers may serve in each capacity.
-   The compiler will try both labelings, looking for one that is valid, and
-   will reload one or both registers only if neither labeling works.  */
-#define REG_OK_FOR_INDEX_P(X) REG_OK_FOR_BASE_P (X)
+   Legitimate addresses are validated by TARGET_LEGITIMATE_ADDRESS_P in
+   fr30.cc.  */
 
 /*}}}*/ 
 /*{{{  Describing Relative Costs of Operations */

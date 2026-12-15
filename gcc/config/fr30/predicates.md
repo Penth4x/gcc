@@ -128,3 +128,10 @@
   (and (match_code "const_int")
        (and (match_test "INTVAL (op) != 0")
 	    (match_test "(INTVAL (op) & 0x0f) == 0"))))
+
+;; Returns true if OP is a MEM with simple register-indirect address (@Ri),
+;; as required by FR60 bit instructions (BORL/BORH/BANDL/BANDH/BEORL/BEORH/BTST*).
+
+(define_predicate "fr30_reg_indirect_mem_operand"
+  (and (match_code "mem")
+       (match_test "memory_operand (op, mode) && REG_P (XEXP (op, 0))")))

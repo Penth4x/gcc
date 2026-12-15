@@ -129,6 +129,9 @@ static rtx fr30_function_value (const_tree, const_tree, bool);
 static rtx fr30_libcall_value (machine_mode, const_rtx);
 static bool fr30_function_value_regno_p (const unsigned int);
 static bool fr30_can_eliminate (const int, const int);
+static bool fr30_legitimate_address_p (machine_mode, rtx, bool,
+				       code_helper = ERROR_MARK);
+static bool fr30_small_register_classes_for_mode_p (machine_mode);
 static void fr30_asm_trampoline_template (FILE *);
 static void fr30_trampoline_init (rtx, tree, rtx);
 static int fr30_num_arg_regs (const function_arg_info &);
@@ -249,6 +252,13 @@ TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
 #undef TARGET_LRA_P
 #define TARGET_LRA_P hook_bool_void_false
 
+#undef TARGET_LEGITIMATE_ADDRESS_P
+#define TARGET_LEGITIMATE_ADDRESS_P fr30_legitimate_address_p
+
+#undef TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P
+#define TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P \
+  fr30_small_register_classes_for_mode_p
+
 #undef TARGET_ASM_TRAMPOLINE_TEMPLATE
 #define TARGET_ASM_TRAMPOLINE_TEMPLATE fr30_asm_trampoline_template
 #undef TARGET_TRAMPOLINE_INIT
@@ -269,6 +279,94 @@ bool
 fr30_can_eliminate (const int from ATTRIBUTE_UNUSED, const int to)
 {
   return (to == FRAME_POINTER_REGNUM || ! frame_pointer_needed);
+}
+
+/* Return true if X is a valid base register for memory addressing.  */
+
+static bool
+fr30_reg_ok_for_base_p (rtx x, bool strict)
+{
+  if (!REG_P (x))
+    return false;
+  unsigned int regno = REGNO (x);
+  if (strict)
+    return regno <= STACK_POINTER_REGNUM;
+  return (regno <= STACK_POINTER_REGNUM
+	  || regno == ARG_POINTER_REGNUM
+	  || regno >= FIRST_PSEUDO_REGISTER);
+}
+
+/* Return true if X is a valid index register (R13) for @(R13, Rj).  */
+
+static bool
+fr30_reg_ok_for_index_p (rtx x, bool strict)
+{
+  if (!REG_P (x))
+    return false;
+  unsigned int regno = REGNO (x);
+  if (strict)
+    return regno == ACCUMULATOR_REGNUM;
+  return (regno == ACCUMULATOR_REGNUM
+	  || regno >= FIRST_PSEUDO_REGISTER);
+}
+
+/* Implement TARGET_LEGITIMATE_ADDRESS_P.  */
+
+static bool
+fr30_legitimate_address_p (machine_mode mode, rtx x, bool strict,
+			   code_helper)
+{
+  if (fr30_reg_ok_for_base_p (x, strict))
+    return true;
+
+  if (GET_CODE (x) == PLUS)
+    {
+      rtx op0 = XEXP (x, 0);
+      rtx op1 = XEXP (x, 1);
+
+      /* @(R15, udisp6): 32-bit word loads/stores only, 4-byte aligned 0..60.  */
+      if ((mode == SImode || mode == SFmode)
+	  && REG_P (op0)
+	  && REGNO (op0) == STACK_POINTER_REGNUM
+	  && CONST_INT_P (op1)
+	  && IN_RANGE (INTVAL (op1), 0, (1 << 6) - 4)
+	  && (INTVAL (op1) & 3) == 0)
+	return true;
+
+      /* @(R14, disp10): 32-bit word loads/stores, 4-byte aligned -512..508.  */
+      if ((mode == SImode || mode == SFmode)
+	  && REG_P (op0)
+	  && (REGNO (op0) == FRAME_POINTER_REGNUM
+	      || (!strict && REGNO (op0) == ARG_POINTER_REGNUM))
+	  && CONST_INT_P (op1)
+	  && IN_RANGE (INTVAL (op1), -(1 << 9), (1 << 9) - 4)
+	  && (INTVAL (op1) & 3) == 0)
+	return true;
+
+      /* @(R13, Rj): register + register addressing for QI/HI/SI/SF.  */
+      if (mode == QImode || mode == HImode || mode == SImode || mode == SFmode)
+	{
+	  if (fr30_reg_ok_for_base_p (op0, strict)
+	      && fr30_reg_ok_for_index_p (op1, strict))
+	    return true;
+	  if (fr30_reg_ok_for_index_p (op0, strict)
+	      && fr30_reg_ok_for_base_p (op1, strict))
+	    return true;
+	}
+    }
+
+  return false;
+}
+
+/* Implement TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P.
+   R13_REGS is a single-register class used as INDEX_REG_CLASS for @(R13, Rj).
+   Returning true matches SuperH (R0_REGS) and prevents passes from extending
+   explicit hard-register lifetimes into spill conflicts.  */
+
+static bool
+fr30_small_register_classes_for_mode_p (machine_mode mode ATTRIBUTE_UNUSED)
+{
+  return true;
 }
 
 /* Returns the number of bytes offset between FROM_REG and TO_REG
@@ -816,6 +914,29 @@ fr30_print_operand (FILE *file, rtx x, int code)
 	  break;
 
 	case PLUS:
+	  if (REG_P (XEXP (x0, 0)) && REG_P (XEXP (x0, 1)))
+	    {
+	      unsigned int r0 = REGNO (XEXP (x0, 0));
+	      unsigned int r1 = REGNO (XEXP (x0, 1));
+	      unsigned int other;
+
+	      if (r0 == ACCUMULATOR_REGNUM && r1 <= STACK_POINTER_REGNUM)
+		other = r1;
+	      else if (r1 == ACCUMULATOR_REGNUM && r0 <= STACK_POINTER_REGNUM)
+		other = r0;
+	      else
+		{
+		  fprintf (stderr, "bad reg+reg INDEXed address:");
+		  debug_rtx (x);
+		  output_operand_lossage ("fr30_print_operand: unhandled MEM");
+		  break;
+		}
+	      if (other >= ACCUMULATOR_REGNUM)
+		fprintf (file, "@(r13, r%u)", other);
+	      else
+		fprintf (file, "@(r13, %s)", reg_names[other]);
+	      break;
+	    }
 	  if (GET_CODE (XEXP (x0, 0)) != REG
 	      || REGNO (XEXP (x0, 0)) < FRAME_POINTER_REGNUM
 	      || REGNO (XEXP (x0, 0)) > STACK_POINTER_REGNUM

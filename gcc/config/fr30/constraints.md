@@ -63,3 +63,12 @@
   "An integer in the range -256 to 255."
   (and (match_code "const_int")
        (match_test "IN_RANGE (ival, -256, 255)")))
+
+;; Memory constraints.
+(define_memory_constraint "Q"
+  "A register-indirect memory operand (@Ri) for FR60 bit instructions."
+  (and (match_code "mem")
+       (match_test "REG_P (XEXP (op, 0))
+		    && ((reload_in_progress || reload_completed)
+			? REGNO_OK_FOR_BASE_P (REGNO (XEXP (op, 0)))
+			: true)")))
