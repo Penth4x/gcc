@@ -32,6 +32,9 @@ extern void  fr30_print_operand_address (FILE *, rtx);
 extern rtx_insn *fr30_move_double (rtx *);
 extern bool  fr30_r13_indexed_mem_with_reg_p (rtx, unsigned int);
 extern rtx   fr30_replace_r13_indexed_mem (rtx, rtx);
+extern bool  fr30_call_uses_reg_soon_p (rtx_insn *, unsigned int);
+extern int   fr30_find_relaxable_call_reg (rtx_insn *, unsigned int);
+extern void  fr30_copy_call_metadata (rtx_insn *, rtx_insn *);
 #ifdef HAVE_MACHINE_MODES
 extern int   fr30_const_double_is_zero (rtx);
 #endif /* HAVE_MACHINE_MODES */

@@ -41,6 +41,8 @@
 #include "expr.h"
 #include "builtins.h"
 #include "calls.h"
+#include "insn-config.h"
+#include "recog.h"
 
 /* This file should be included last.  */
 #include "target-def.h"
@@ -1434,6 +1436,106 @@ fr30_replace_r13_indexed_mem (rtx mem, rtx reg_b)
 			       gen_rtx_REG (SImode, ACCUMULATOR_REGNUM),
 			       reg_b);
   return replace_equiv_address_nv (mem, new_addr);
+}
+
+/* Return true if, starting right after AFTER_INSN in the same basic block,
+   there is a CALL_INSN within 4 instructions calling @(reg REGNO) with no
+   intervening reference to REGNO, and REGNO is eligible for call12 relaxation
+   (either already in {r0..r3, r12, r13} or dead after the call and not an arg).  */
+
+bool
+fr30_call_uses_reg_soon_p (rtx_insn *after_insn, unsigned int regno)
+{
+  if (regno > 14)
+    return false;
+
+  rtx reg = gen_rtx_REG (SImode, regno);
+  rtx_insn *cur = next_nonnote_nondebug_insn_bb (after_insn);
+  for (int steps = 0; cur != NULL && steps < 5; steps++)
+    {
+      if (CALL_P (cur))
+	{
+	  rtx pat = PATTERN (cur);
+	  if (GET_CODE (pat) != PARALLEL || XVECLEN (pat, 0) < 1)
+	    return false;
+	  rtx call_exp = XVECEXP (pat, 0, 0);
+	  if (GET_CODE (call_exp) == SET)
+	    call_exp = SET_SRC (call_exp);
+	  if (GET_CODE (call_exp) != CALL)
+	    return false;
+	  rtx mem = XEXP (call_exp, 0);
+	  if (!MEM_P (mem) || !REG_P (XEXP (mem, 0))
+	      || REGNO (XEXP (mem, 0)) != regno)
+	    return false;
+	  if (CALL_INSN_FUNCTION_USAGE (cur)
+	      && reg_overlap_mentioned_p (reg, CALL_INSN_FUNCTION_USAGE (cur)))
+	    return false;
+	  /* Do not disturb callee-saved hoisted targets that stay live after the call.  */
+	  if (((1u << regno) & 0x30ffu) == 0
+	      && !find_regno_note (cur, REG_DEAD, regno))
+	    return false;
+	  return true;
+	}
+      if (!NONJUMP_INSN_P (cur))
+	return false;
+      if (reg_overlap_mentioned_p (reg, PATTERN (cur)))
+	return false;
+      cur = next_nonnote_nondebug_insn_bb (cur);
+    }
+  return false;
+}
+
+/* If OLD_REGNO is a non-relaxable call register (r4..r7 or dead r8..r14) not
+   passed as an argument in CALL_INSN, return a dead caller-clobbered relaxable
+   register in {r12, r1, r2, r3, r13} (at peephole entry), or -1 if none.  */
+
+int
+fr30_find_relaxable_call_reg (rtx_insn *call_insn, unsigned int old_regno)
+{
+  if (((1u << old_regno) & 0x300fu) != 0 || old_regno > 14)
+    return -1;
+  if (!CALL_P (call_insn))
+    return -1;
+  rtx old_reg = gen_rtx_REG (SImode, old_regno);
+  if (CALL_INSN_FUNCTION_USAGE (call_insn)
+      && reg_overlap_mentioned_p (old_reg, CALL_INSN_FUNCTION_USAGE (call_insn)))
+    return -1;
+
+  static const unsigned int cands[] = { 12, 1, 2, 3, 13 };
+  for (unsigned int i = 0; i < ARRAY_SIZE (cands); i++)
+    {
+      unsigned int r = cands[i];
+      if (!peep2_regno_dead_p (0, r) || !peep2_regno_dead_p (2, r))
+	continue;
+      if (CALL_INSN_FUNCTION_USAGE (call_insn)
+	  && reg_overlap_mentioned_p (gen_rtx_REG (SImode, r),
+				      CALL_INSN_FUNCTION_USAGE (call_insn)))
+	continue;
+      return (int) r;
+    }
+  return -1;
+}
+
+/* Preserve CALL_INSN_FUNCTION_USAGE, flags, and call notes when peephole2
+   replaces a CALL_INSN with a rewritten register operand.  */
+
+void
+fr30_copy_call_metadata (rtx_insn *old_call, rtx_insn *new_call)
+{
+  CALL_INSN_FUNCTION_USAGE (new_call) = CALL_INSN_FUNCTION_USAGE (old_call);
+  SIBLING_CALL_P (new_call) = SIBLING_CALL_P (old_call);
+  FAKE_CALL_P (new_call) = FAKE_CALL_P (old_call);
+  RTL_CONST_CALL_P (new_call) = RTL_CONST_CALL_P (old_call);
+  RTL_PURE_CALL_P (new_call) = RTL_PURE_CALL_P (old_call);
+  RTL_LOOPING_CONST_OR_PURE_CALL_P (new_call)
+    = RTL_LOOPING_CONST_OR_PURE_CALL_P (old_call);
+  for (rtx note = REG_NOTES (old_call); note; note = XEXP (note, 1))
+    {
+      enum reg_note kind = REG_NOTE_KIND (note);
+      if (kind == REG_NORETURN || kind == REG_EH_REGION
+	  || kind == REG_CALL_DECL || kind == REG_ARGS_SIZE)
+	add_reg_note (new_call, kind, XEXP (note, 0));
+    }
 }
 
 /*}}}*/

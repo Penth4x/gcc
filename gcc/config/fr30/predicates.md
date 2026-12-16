@@ -147,3 +147,8 @@
 (define_predicate "fr30_reg_indirect_mem_operand"
   (and (match_code "mem")
        (match_test "memory_operand (op, mode) && REG_P (XEXP (op, 0))")))
+
+;; Returns true if OP is a direct function SYMBOL_REF for atomic ldi + call @r0.
+
+(define_predicate "fr30_call_symbol_operand"
+  (match_code "symbol_ref"))
