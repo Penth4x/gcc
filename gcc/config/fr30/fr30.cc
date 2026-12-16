@@ -687,6 +687,15 @@ fr30_expand_epilogue (void)
   /* Perform the inversion operations of the prologue.  */
   gcc_assert (current_frame_info.initialised);
 
+  /* Prevent scheduling and delay-slot filling (reorg/dbr) from hoisting
+     accesses to stack locals past stack pointer deallocation (or into
+     ret:d's delay slot), where an arriving interrupt would overwrite the
+     freed frame before the access executes.  */
+  if (current_frame_info.frame_size > 0
+      || (current_frame_info.used_enter && frame_pointer_needed)
+      || current_frame_info.pretend_size > 0)
+    emit_insn (gen_blockage ());
+
   /* LEAVE is the exact inverse of ENTER, INCLUDING frame_size 0:
      ENTER 0 is the plain "push r14" prologue, LEAVE 0 the matching
      pop+dealloc.  Emit it whenever the prologue saved the frame
