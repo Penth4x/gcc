@@ -1538,6 +1538,45 @@ fr30_copy_call_metadata (rtx_insn *old_call, rtx_insn *new_call)
     }
 }
 
+/* Return true if the condition codes written by AFTER_CMP are consumed ONLY
+   by an EQ or NE conditional branch in the same basic block, and are dead
+   after that branch (so V, C, and N are never read).  Used by post-RA
+   peephole2 to fold `addn/addn2/subn/or/eor/shift; cmp #0` into a single
+   Z-setting ALU instruction.  */
+
+bool
+fr30_cc_used_only_for_eqne_p (rtx_insn *after_cmp)
+{
+  rtx cc_reg = gen_rtx_REG (CCmode, CONDITION_CODE_REGNUM);
+  rtx_insn *cur = next_nonnote_nondebug_insn_bb (after_cmp);
+  for (int steps = 0; cur != NULL && steps < 8; steps++)
+    {
+      if (JUMP_P (cur))
+	{
+	  rtx pat = PATTERN (cur);
+	  if (GET_CODE (pat) != SET || SET_DEST (pat) != pc_rtx)
+	    return false;
+	  rtx src = SET_SRC (pat);
+	  if (GET_CODE (src) != IF_THEN_ELSE)
+	    return false;
+	  rtx cond = XEXP (src, 0);
+	  if (GET_CODE (cond) != EQ && GET_CODE (cond) != NE)
+	    return false;
+	  if (!REG_P (XEXP (cond, 0))
+	      || REGNO (XEXP (cond, 0)) != CONDITION_CODE_REGNUM
+	      || XEXP (cond, 1) != const0_rtx)
+	    return false;
+	  return find_regno_note (cur, REG_DEAD, CONDITION_CODE_REGNUM) != NULL_RTX;
+	}
+      if (!NONJUMP_INSN_P (cur))
+	return false;
+      if (reg_overlap_mentioned_p (cc_reg, PATTERN (cur)))
+	return false;
+      cur = next_nonnote_nondebug_insn_bb (cur);
+    }
+  return false;
+}
+
 /*}}}*/
 /*{{{  Instruction Output Routines  */
 
