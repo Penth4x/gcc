@@ -140,6 +140,10 @@ static int  fr30_address_cost (rtx, machine_mode, addr_space_t, bool);
 static int  fr30_register_move_cost (machine_mode, reg_class_t, reg_class_t);
 static int  fr30_memory_move_cost (machine_mode, reg_class_t, bool);
 static void fr30_option_override (void);
+static rtx_insn *fr30_md_asm_adjust (vec<rtx> &, vec<rtx> &,
+				     vec<machine_mode> &, vec<const char *> &,
+				     vec<rtx> &, vec<rtx> &, HARD_REG_SET &,
+				     location_t);
 static bool fr30_small_register_classes_for_mode_p (machine_mode);
 static void fr30_asm_trampoline_template (FILE *);
 static void fr30_trampoline_init (rtx, tree, rtx);
@@ -278,6 +282,9 @@ TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
 
 #undef TARGET_OPTION_OVERRIDE
 #define TARGET_OPTION_OVERRIDE fr30_option_override
+
+#undef TARGET_MD_ASM_ADJUST
+#define TARGET_MD_ASM_ADJUST fr30_md_asm_adjust
 
 #undef TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P
 #define TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P \
@@ -596,6 +603,23 @@ fr30_option_override (void)
      without spill growth, unless the user explicitly passed -fschedule-insns.  */
   if (flag_schedule_insns && !OPTION_SET_P (flag_schedule_insns))
     flag_schedule_insns = 0;
+}
+
+/* Mark CC (reg 16) as implicitly clobbered on all inline asm statements,
+   matching CC0-migration contract (like x86/ARM/VAX) so sched2/combine cannot
+   move compares across inline asm (e.g. div0u/div1) that omits "cc".  */
+static rtx_insn *
+fr30_md_asm_adjust (vec<rtx> &outputs ATTRIBUTE_UNUSED,
+		    vec<rtx> &inputs ATTRIBUTE_UNUSED,
+		    vec<machine_mode> &input_modes ATTRIBUTE_UNUSED,
+		    vec<const char *> &constraints ATTRIBUTE_UNUSED,
+		    vec<rtx> &/*uses*/,
+		    vec<rtx> &clobbers, HARD_REG_SET &clobbered_regs,
+		    location_t /*loc*/)
+{
+  clobbers.safe_push (gen_rtx_REG (CCmode, CONDITION_CODE_REGNUM));
+  SET_HARD_REG_BIT (clobbered_regs, CONDITION_CODE_REGNUM);
+  return NULL;
 }
 
 static int
