@@ -462,7 +462,7 @@ fr30_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UNU
 		*total = 0;
 		return true;
 	      }
-	    if (IN_RANGE (val, 256, 0xfffff))
+	    if (mode == HImode || IN_RANGE (val, 256, 0xfffff))
 	      {
 		*total = speed ? COSTS_N_INSNS (1) : COSTS_N_INSNS (2);
 		return true;
@@ -473,7 +473,7 @@ fr30_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UNU
 
 	if (IN_RANGE (val, 0, 255))
 	  *total = COSTS_N_INSNS (1);
-	else if (IN_RANGE (val, 256, 0xfffff))
+	else if (mode == HImode || IN_RANGE (val, 256, 0xfffff))
 	  *total = speed ? COSTS_N_INSNS (1) : COSTS_N_INSNS (2);
 	else
 	  *total = speed ? COSTS_N_INSNS (2) : COSTS_N_INSNS (3);
@@ -1129,6 +1129,15 @@ fr30_print_operand (FILE *file, rtx x, int code)
 
 	  fprintf (file, HOST_WIDE_INT_PRINT_DEC, val);
 	}
+      return;
+
+    case 'H':
+      /* Print a 16-bit constant as an unsigned 16-bit value (fits ldi:20).  */
+      if (GET_CODE (x) != CONST_INT)
+	output_operand_lossage ("fr30_print_operand: invalid operand to %%H code");
+      else
+	fprintf (file, HOST_WIDE_INT_PRINT_DEC,
+		 (HOST_WIDE_INT) ((unsigned HOST_WIDE_INT) INTVAL (x) & 0xffff));
       return;
 
     case 'N':
