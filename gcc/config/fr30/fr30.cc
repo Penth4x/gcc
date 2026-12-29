@@ -43,6 +43,7 @@
 #include "calls.h"
 #include "insn-config.h"
 #include "recog.h"
+#include "opts.h"
 
 /* This file should be included last.  */
 #include "target-def.h"
@@ -137,6 +138,7 @@ static bool fr30_rtx_costs (rtx, machine_mode, int, int, int *, bool);
 static int  fr30_address_cost (rtx, machine_mode, addr_space_t, bool);
 static int  fr30_register_move_cost (machine_mode, reg_class_t, reg_class_t);
 static int  fr30_memory_move_cost (machine_mode, reg_class_t, bool);
+static void fr30_option_override (void);
 static bool fr30_small_register_classes_for_mode_p (machine_mode);
 static void fr30_asm_trampoline_template (FILE *);
 static void fr30_trampoline_init (rtx, tree, rtx);
@@ -272,6 +274,9 @@ TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
 
 #undef TARGET_MEMORY_MOVE_COST
 #define TARGET_MEMORY_MOVE_COST fr30_memory_move_cost
+
+#undef TARGET_OPTION_OVERRIDE
+#define TARGET_OPTION_OVERRIDE fr30_option_override
 
 #undef TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P
 #define TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P \
@@ -574,10 +579,22 @@ fr30_register_move_cost (machine_mode mode, reg_class_t from, reg_class_t to)
   int words = (GET_MODE_SIZE (mode) + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
   if (words < 1)
     words = 1;
-  /* Slight extra pressure cost on single-reg R13_REGS to avoid clobbering it.  */
-  if (from == R13_REGS || to == R13_REGS)
+  /* Slight extra pressure cost on single-reg R13_REGS to avoid clobbering it;
+     keep same-class cost == 2 so GCC skips redundant constraint checks.  */
+  if (from != to && (from == R13_REGS || to == R13_REGS))
     return 3 * words;
   return 2 * words;
+}
+
+static void
+fr30_option_override (void)
+{
+  /* Pre-RA instruction scheduling (sched1) lengthens live ranges and causes
+     excessive stack spills on 14-GPR FR30/FR60 (where every spill hits
+     uncached SRAM/SDRAM).  Keep post-RA sched2 enabled for load-use hiding
+     without spill growth, unless the user explicitly passed -fschedule-insns.  */
+  if (flag_schedule_insns && !OPTION_SET_P (flag_schedule_insns))
+    flag_schedule_insns = 0;
 }
 
 static int
