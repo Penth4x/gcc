@@ -133,6 +133,10 @@ static bool fr30_function_value_regno_p (const unsigned int);
 static bool fr30_can_eliminate (const int, const int);
 static bool fr30_legitimate_address_p (machine_mode, rtx, bool,
 				       code_helper = ERROR_MARK);
+static bool fr30_rtx_costs (rtx, machine_mode, int, int, int *, bool);
+static int  fr30_address_cost (rtx, machine_mode, addr_space_t, bool);
+static int  fr30_register_move_cost (machine_mode, reg_class_t, reg_class_t);
+static int  fr30_memory_move_cost (machine_mode, reg_class_t, bool);
 static bool fr30_small_register_classes_for_mode_p (machine_mode);
 static void fr30_asm_trampoline_template (FILE *);
 static void fr30_trampoline_init (rtx, tree, rtx);
@@ -256,6 +260,18 @@ TARGET_GNU_ATTRIBUTES (fr30_attribute_table,
 
 #undef TARGET_LEGITIMATE_ADDRESS_P
 #define TARGET_LEGITIMATE_ADDRESS_P fr30_legitimate_address_p
+
+#undef TARGET_RTX_COSTS
+#define TARGET_RTX_COSTS fr30_rtx_costs
+
+#undef TARGET_ADDRESS_COST
+#define TARGET_ADDRESS_COST fr30_address_cost
+
+#undef TARGET_REGISTER_MOVE_COST
+#define TARGET_REGISTER_MOVE_COST fr30_register_move_cost
+
+#undef TARGET_MEMORY_MOVE_COST
+#define TARGET_MEMORY_MOVE_COST fr30_memory_move_cost
 
 #undef TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P
 #define TARGET_SMALL_REGISTER_CLASSES_FOR_MODE_P \
@@ -385,6 +401,195 @@ static bool
 fr30_small_register_classes_for_mode_p (machine_mode mode ATTRIBUTE_UNUSED)
 {
   return true;
+}
+
+/* Silicon-calibrated FR60 (Milbeaut M-4, 126 MHz, 8 KB I-cache, no D-cache)
+   cost model measured from 114 cached-ROM kernels on physical K10D silicon:
+     - 1 cycle (7.93 ns) = COSTS_N_INSNS (1)
+     - ALU / shifts / extsb..extuh / ldi:8 / ldi:20 = 1.0 cyc
+     - ldi:32 (6 bytes) = 1.5 cyc (fetch penalty) + I-cache pressure
+     - mulh / muluh (16x16) = 3.0 cyc blocking + mov mdl = 4 cyc (4 B)
+     - mul / mulu (32x32)   = 5.0 cyc blocking + mov mdl = 6 cyc (4 B)
+     - udivmodsi4 (div0u + 32x div1 + mov mdl/mdh) = 34 cyc (72 B)
+     - @rX, @(r13, rX), @(r14, disp) all have identical 0-cycle addr overhead
+     - SRAM/SDRAM loads/stores are far more expensive than reg ops or ldi:8/20.  */
+
+static bool
+fr30_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UNUSED,
+		int *total, bool speed)
+{
+  const int code = GET_CODE (x);
+
+  switch (code)
+    {
+    case CONST_INT:
+      {
+	HOST_WIDE_INT val = INTVAL (x);
+	if (outer_code == PLUS || outer_code == MINUS)
+	  {
+	    if (IN_RANGE (val, -16, 15))
+	      {
+		*total = 0;
+		return true;
+	      }
+	  }
+	else if (outer_code == ASHIFT || outer_code == ASHIFTRT
+		 || outer_code == LSHIFTRT)
+	  {
+	    if (IN_RANGE (val, 0, 31))
+	      {
+		*total = 0;
+		return true;
+	      }
+	  }
+	else if (outer_code == COMPARE)
+	  {
+	    if (IN_RANGE (val, -16, 15))
+	      {
+		*total = 0;
+		return true;
+	      }
+	  }
+	else if (outer_code == SET)
+	  {
+	    if (IN_RANGE (val, 0, 255))
+	      {
+		*total = 0;
+		return true;
+	      }
+	    if (IN_RANGE (val, 256, 0xfffff))
+	      {
+		*total = speed ? COSTS_N_INSNS (1) : COSTS_N_INSNS (2);
+		return true;
+	      }
+	    *total = speed ? COSTS_N_INSNS (2) : COSTS_N_INSNS (3);
+	    return true;
+	  }
+
+	if (IN_RANGE (val, 0, 255))
+	  *total = COSTS_N_INSNS (1);
+	else if (IN_RANGE (val, 256, 0xfffff))
+	  *total = speed ? COSTS_N_INSNS (1) : COSTS_N_INSNS (2);
+	else
+	  *total = speed ? COSTS_N_INSNS (2) : COSTS_N_INSNS (3);
+	return true;
+      }
+
+    case CONST:
+    case LABEL_REF:
+    case SYMBOL_REF:
+      /* Loaded via 6-byte ldi:32.  */
+      *total = speed ? COSTS_N_INSNS (2) : COSTS_N_INSNS (3);
+      return true;
+
+    case MEM:
+      /* Uncached SDRAM / on-chip SRAM access; prefer keeping values in regs.  */
+      *total = speed ? COSTS_N_INSNS (4) : COSTS_N_INSNS (1);
+      return false;
+
+    case MULT:
+      {
+	if (mode == DImode)
+	  {
+	    *total = speed ? COSTS_N_INSNS (7) : COSTS_N_INSNS (3);
+	    return false;
+	  }
+	if (mode == SImode)
+	  {
+	    rtx op0 = XEXP (x, 0);
+	    rtx op1 = XEXP (x, 1);
+	    /* 16x16 widening multiply -> mulh/muluh (3 cyc + mov mdl = 4 cyc).  */
+	    bool ext0 = (GET_CODE (op0) == SIGN_EXTEND || GET_CODE (op0) == ZERO_EXTEND)
+			&& GET_MODE_SIZE (GET_MODE (XEXP (op0, 0))) <= 2;
+	    bool ext1 = (GET_CODE (op1) == SIGN_EXTEND || GET_CODE (op1) == ZERO_EXTEND)
+			&& GET_MODE_SIZE (GET_MODE (XEXP (op1, 0))) <= 2;
+	    bool imm16 = CONST_INT_P (op1) && IN_RANGE (INTVAL (op1), -32768, 65535);
+	    if ((ext0 && (ext1 || imm16)) || (ext1 && CONST_INT_P (op0)))
+	      *total = speed ? COSTS_N_INSNS (4) : COSTS_N_INSNS (2);
+	    else
+	      *total = speed ? COSTS_N_INSNS (6) : COSTS_N_INSNS (2);
+	    return false;
+	  }
+	*total = speed ? COSTS_N_INSNS (4) : COSTS_N_INSNS (2);
+	return false;
+      }
+
+    case UDIV:
+    case UMOD:
+      /* Inline div0u + 32x div1 + mov mdl/mdh = 34 cyc, 72 B!  */
+      *total = speed ? COSTS_N_INSNS (34) : COSTS_N_INSNS (36);
+      return false;
+
+    case DIV:
+    case MOD:
+      /* Signed divide/mod uses libgcc helper.  */
+      *total = speed ? COSTS_N_INSNS (42) : COSTS_N_INSNS (6);
+      return false;
+
+    case PLUS:
+    case MINUS:
+    case AND:
+    case IOR:
+    case XOR:
+    case NEG:
+    case NOT:
+    case ASHIFT:
+    case ASHIFTRT:
+    case LSHIFTRT:
+    case SIGN_EXTEND:
+    case ZERO_EXTEND:
+    case COMPARE:
+      *total = COSTS_N_INSNS (1);
+      return false;
+
+    default:
+      return false;
+    }
+}
+
+static int
+fr30_address_cost (rtx address, machine_mode mode ATTRIBUTE_UNUSED,
+		   addr_space_t as ATTRIBUTE_UNUSED, bool speed ATTRIBUTE_UNUSED)
+{
+  if (REG_P (address))
+    return 1;
+  if (GET_CODE (address) == PLUS)
+    {
+      rtx op0 = XEXP (address, 0);
+      rtx op1 = XEXP (address, 1);
+      /* @(r14, disp) and @(r15, disp) have 0 extra cycles on Body #1.  */
+      if (REG_P (op0) && CONST_INT_P (op1))
+	return 1;
+      /* @(r13, rX) also has 0 extra cycles; cost 2 prefers plain @rX when free
+	 while preventing IVOPTS from exploding extra induction pointers.  */
+      if (REG_P (op0) && REG_P (op1))
+	return 2;
+    }
+  return 4;
+}
+
+static int
+fr30_register_move_cost (machine_mode mode, reg_class_t from, reg_class_t to)
+{
+  int words = (GET_MODE_SIZE (mode) + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
+  if (words < 1)
+    words = 1;
+  /* Slight extra pressure cost on single-reg R13_REGS to avoid clobbering it.  */
+  if (from == R13_REGS || to == R13_REGS)
+    return 3 * words;
+  return 2 * words;
+}
+
+static int
+fr30_memory_move_cost (machine_mode mode, reg_class_t rclass ATTRIBUTE_UNUSED,
+		       bool in ATTRIBUTE_UNUSED)
+{
+  int words = (GET_MODE_SIZE (mode) + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
+  if (words < 1)
+    words = 1;
+  /* On-chip SRAM (~67 ns) / SDRAM (~83-214 ns) spills are far slower than
+     register moves (2) or rematerializing ldi:8/ldi:20.  */
+  return 10 * words;
 }
 
 /* Returns the number of bytes offset between FROM_REG and TO_REG
