@@ -44,6 +44,7 @@
 #include "insn-config.h"
 #include "recog.h"
 #include "opts.h"
+#include "predict.h"
 
 /* This file should be included last.  */
 #include "target-def.h"
@@ -655,6 +656,20 @@ fr30_compute_frame_size (int from_reg, int to_reg)
   if (fr30_is_interrupt_func ())
     current_frame_info.save_rp = 0;
 
+  /* When r14 is only saved as a callee-saved GPR (!frame_pointer_needed) and
+     we are already saving high-bank registers (r8..r13) with a frame that fits
+     in addsp (<= 508 B), fold r14 into gmask so stm1/ldm1 save and restore it
+     for free instead of separate enter + ld @r15+, r14 instructions.  */
+  if (!frame_pointer_needed
+      && current_frame_info.save_fp
+      && (gmask & 0x7f00u) != 0
+      && (args_size + var_size) <= 508)
+    {
+      gmask |= (1u << FRAME_POINTER_REGNUM);
+      reg_size += UNITS_PER_WORD;
+      current_frame_info.save_fp = 0;
+    }
+
   reg_size += (current_frame_info.save_fp + current_frame_info.save_rp)
 	       * UNITS_PER_WORD;
 
@@ -962,9 +977,34 @@ fr30_expand_epilogue (void)
 
   if (current_frame_info.gmask)
     {
-      /* Restore call-saved regs in exact inverse order (low bank then high bank).  */
-      fr30_emit_ldm (current_frame_info.gmask & 0x00ffu);
-      fr30_emit_ldm (current_frame_info.gmask & 0x7f00u);
+      unsigned int lo = current_frame_info.gmask & 0x00ffu;
+      unsigned int hi = current_frame_info.gmask & 0x7f00u;
+      bool peel_for_retd = (!fr30_is_interrupt_func ()
+			    && current_frame_info.pretend_size == 0
+			    && optimize_function_for_speed_p (cfun));
+
+      /* Restore call-saved regs in exact inverse order (low bank then high bank).
+	 When optimizing for speed, peel the highest saved register off the final
+	 ldm so dbr can slot `ld @r15+, rN` into ret:D's delay slot (interrupt-safe:
+	 @r15 is read before r15 advances, and blockage still precedes stack dealloc).  */
+      if (peel_for_retd && hi != 0 && __builtin_popcount (hi) >= 2)
+	{
+	  int top = 31 - __builtin_clz (hi);
+	  fr30_emit_ldm (lo);
+	  fr30_emit_ldm (hi & ~(1u << top));
+	  emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, top)));
+	}
+      else if (peel_for_retd && hi == 0 && __builtin_popcount (lo) >= 2)
+	{
+	  int top = 31 - __builtin_clz (lo);
+	  fr30_emit_ldm (lo & ~(1u << top));
+	  emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, top)));
+	}
+      else
+	{
+	  fr30_emit_ldm (lo);
+	  fr30_emit_ldm (hi);
+	}
     }
 
   if (current_frame_info.pretend_size)
