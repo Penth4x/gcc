@@ -573,6 +573,11 @@ enum reg_class
    TARGET_NARROW_VOLATILE_BITFIELD in fr30.cc.  */
 #define SLOW_BYTE_ACCESS 1
 
+/* Standing invariant: EVERY FR30/FR60 subword memory-to-register load pattern
+   in fr30.md must use one of ldub, lduh, dmovb, or dmovh (all four zero-extend
+   to the full 32-bit register), never a 32-bit ld or partial-reg destination.  */
+#define LOAD_EXTEND_OP(MODE) ZERO_EXTEND
+
 /*}}}*/ 
 /*{{{  Dividing the output into sections.  */
 

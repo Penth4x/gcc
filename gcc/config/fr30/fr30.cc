@@ -987,16 +987,16 @@ fr30_expand_epilogue (void)
 	 When optimizing for speed, peel the highest saved register off the final
 	 ldm so dbr can slot `ld @r15+, rN` into ret:D's delay slot (interrupt-safe:
 	 @r15 is read before r15 advances, and blockage still precedes stack dealloc).  */
-      if (peel_for_retd && hi != 0 && __builtin_popcount (hi) >= 2)
+      if (peel_for_retd && hi != 0 && popcount_hwi (hi) >= 2)
 	{
-	  int top = 31 - __builtin_clz (hi);
+	  int top = floor_log2 (hi);
 	  fr30_emit_ldm (lo);
 	  fr30_emit_ldm (hi & ~(1u << top));
 	  emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, top)));
 	}
-      else if (peel_for_retd && hi == 0 && __builtin_popcount (lo) >= 2)
+      else if (peel_for_retd && hi == 0 && popcount_hwi (lo) >= 2)
 	{
-	  int top = 31 - __builtin_clz (lo);
+	  int top = floor_log2 (lo);
 	  fr30_emit_ldm (lo & ~(1u << top));
 	  emit_insn (gen_movsi_pop (gen_rtx_REG (Pmode, top)));
 	}
